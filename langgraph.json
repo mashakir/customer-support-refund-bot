@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "support": "./graph/workflow.py:studio_app"
+  },
+  "env": ".env"
+}

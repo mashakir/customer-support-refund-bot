@@ -1,4 +1,6 @@
 venv/
+.venv-studio/
+.langgraph_api/
 .env
 __pycache__/
 *.pyc

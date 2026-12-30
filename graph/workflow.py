@@ -1,3 +1,4 @@
+import re
 from typing import TypedDict, Optional
 
 from langgraph.graph import StateGraph, START, END
@@ -35,16 +36,38 @@ class AgentState(TypedDict):
 # 2. Supervisor node
 # ---------------------------------
 
+ORDER_ID_PATTERN = re.compile(r"\bORD\d+\b", re.IGNORECASE)
+ITEM_ID_PATTERN = re.compile(r"\bITEM\d+\b", re.IGNORECASE)
+
+
+def _extract_id(pattern, message: str, llm_value: Optional[str]):
+    """Prefer an ID found in the message by pattern; small LLMs often mix
+    up order and item IDs, so the LLM's value is only a fallback."""
+    match = pattern.search(message)
+
+    if match:
+        return match.group(0).upper()
+
+    if llm_value and pattern.fullmatch(llm_value.strip()):
+        return llm_value.strip().upper()
+
+    return None
+
+
 def supervisor_node(state: AgentState):
 
-    decision = supervisor_agent(
-        state["user_message"]
-    )
+    message = state["user_message"]
+
+    decision = supervisor_agent(message)
 
     return {
         "selected_agent": decision.agent,
-        "order_id": decision.order_id,
-        "item_id": decision.item_id,
+        "order_id": _extract_id(
+            ORDER_ID_PATTERN, message, decision.order_id
+        ),
+        "item_id": _extract_id(
+            ITEM_ID_PATTERN, message, decision.item_id
+        ),
         "result": {
             "reason": decision.reason
         }
@@ -280,3 +303,11 @@ memory = MemorySaver()
 app = builder.compile(
     checkpointer=memory
 )
+
+# ---------------------------------
+# 12. Graph for LangGraph Studio
+# ---------------------------------
+# Studio (`langgraph dev`) manages its own persistence, so it needs a graph
+# compiled without a custom checkpointer. main.py keeps using `app` above.
+
+studio_app = builder.compile()
