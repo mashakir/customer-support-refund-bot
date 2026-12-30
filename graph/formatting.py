@@ -54,7 +54,8 @@ def _format_policy(policy: dict) -> str:
 
 def _format_eligibility(result: dict) -> str:
     if not result.get("eligible"):
-        return f"This item is not eligible for a refund: {result['reason']}."
+        reason = str(result["reason"]).rstrip(".")
+        return f"This item is not eligible for a refund: {reason}."
 
     text = (
         f"Good news! {result['item_name']} ({result['item_id']}) in order "
@@ -102,7 +103,15 @@ def format_result(result) -> str:
 
 def format_approval_request(details: dict) -> str:
     """Describe a pending refund so the customer can confirm it."""
-    return (
+    text = (
         f"I can refund {_money(details['amount'])} for item "
         f"{details['item_id']} in order {details['order_id']}."
     )
+
+    if details.get("requires_approval"):
+        text += (
+            f" This is above the {_money(details['approval_limit'])} "
+            "approval limit, so it needs extra confirmation."
+        )
+
+    return text

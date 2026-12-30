@@ -1,29 +1,11 @@
-import json
+import logging
 import uuid
 from datetime import date, datetime, timezone
-from pathlib import Path
 
-ORDERS_FILE = (Path(__file__).resolve().parents[1]/"data"/ "orders.json")
+from tools import order_tools
+from tools.policy_tools import get_refund_policy
 
-def load_orders():
-
-    with open(ORDERS_FILE, "r", encoding="utf-8") as file:
-        return json.load(file)
-
-def save_orders(data):
-
-    with open(ORDERS_FILE, "w", encoding="utf-8") as file:
-        json.dump(data, file, indent=4)
-
-def _find_order_item(data: dict, order_id: str, item_id: str):
-    """Return (order, item) for the given ids, or (None, None) if not found."""
-    for order in data["orders"]:
-        if order["order_id"] != order_id:
-            continue
-        for item in order["items"]:
-            if item["item_id"] == item_id:
-                return order, item
-    return None, None
+logger = logging.getLogger("refund_bot.refunds")
 
 
 def _ineligibility_reason(order: dict, item: dict, policy: dict):
@@ -49,11 +31,15 @@ def _ineligibility_reason(order: dict, item: dict, policy: dict):
     return None
 
 
-def check_refund_eligibility(order_id: str, item_id: str, policy: dict):
+def check_refund_eligibility(
+    order_id: str, item_id: str, policy: dict, customer_id: str
+):
 
-    data = load_orders()
+    data = order_tools.load_orders()
 
-    order, item = _find_order_item(data, order_id, item_id)
+    order, item = order_tools.find_order_item(
+        data, order_id, item_id, customer_id
+    )
 
     if item is None:
         return {
@@ -84,52 +70,65 @@ def check_refund_eligibility(order_id: str, item_id: str, policy: dict):
     }
 
 
-def issue_refund(order_id: str, item_id: str):
+def issue_refund(order_id: str, item_id: str, customer_id: str):
 
-    data = load_orders()
+    # One lock around read -> change -> write, so two refunds in this process
+    # cannot overwrite each other's changes.
+    with order_tools.ORDERS_LOCK:
 
-    for order in data["orders"]:
+        data = order_tools.load_orders()
 
-        if order["order_id"] != order_id:
-            continue
+        order, item = order_tools.find_order_item(
+            data, order_id, item_id, customer_id
+        )
 
-        for item in order["items"]:
-
-            if item["item_id"] != item_id:
-                continue
-
-            if item["refund_status"] == "refunded":
-                return {
-                    "success": False,
-                    "message": "Already refunded"
-                }
-
-            if not item["return_requested"]:
-                return {
-                    "success": False,
-                    "message": "No return request exists"
-                }
-
-            amount = item["price"] * item["quantity"]
-
-            item["refund_status"] = "refunded"
-            item["refund_amount"] = amount
-            item["refund_id"] = str(uuid.uuid4())
-
-            item["refund_date"] = datetime.now(
-                timezone.utc
-            ).isoformat()
-
-            save_orders(data)
-
+        if item is None:
             return {
-                "success": True,
-                "message": "Mock refund successfully issued",
-                "refund_id": item["refund_id"],
-                "amount": amount
+                "success": False,
+                "message": "Order or item not found"
             }
 
+        if item["refund_status"] == "refunded":
+            return {
+                "success": False,
+                "message": "Already refunded"
+            }
+
+        if not item["return_requested"]:
+            return {
+                "success": False,
+                "message": "No return request exists"
+            }
+
+        # Defense in depth: never rely only on an earlier eligibility check.
+        reason = _ineligibility_reason(order, item, get_refund_policy())
+
+        if reason:
+            return {
+                "success": False,
+                "message": reason
+            }
+
+        amount = item["price"] * item["quantity"]
+
+        item["refund_status"] = "refunded"
+        item["refund_amount"] = amount
+        item["refund_id"] = str(uuid.uuid4())
+
+        item["refund_date"] = datetime.now(
+            timezone.utc
+        ).isoformat()
+
+        order_tools.save_orders(data)
+
+    logger.info(
+        "refund issued customer=%s order=%s item=%s amount=%s refund_id=%s",
+        customer_id, order_id, item_id, amount, item["refund_id"]
+    )
+
     return {
-        "success": False,
-        "message": "Order or item not found"
+        "success": True,
+        "message": "Mock refund successfully issued",
+        "refund_id": item["refund_id"],
+        "amount": amount
     }

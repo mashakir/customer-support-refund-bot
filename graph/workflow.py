@@ -1,4 +1,4 @@
-import re
+import logging
 from typing import TypedDict, Optional
 
 from langgraph.graph import StateGraph, START, END
@@ -14,14 +14,22 @@ from agents.policy_agent import policy_agent
 from agents.eligibility_agent import eligibility_agent
 from agents.refund_agent import refund_agent
 
+from graph.routing import apply_routing_rules, resolve_ids
+from tools.order_tools import only_item_id
+from tools.policy_tools import get_refund_policy
+
+logger = logging.getLogger("refund_bot.workflow")
+
 
 # ---------------------------------
 # 1. Define shared graph state
 # ---------------------------------
 
-class AgentState(TypedDict):
+class AgentState(TypedDict, total=False):
 
     user_message: str
+
+    customer_id: Optional[str]
 
     order_id: Optional[str]
 
@@ -32,27 +40,14 @@ class AgentState(TypedDict):
     result: Optional[dict]
 
 
+LOGIN_REQUIRED = {
+    "error": "Please sign in with your customer ID first."
+}
+
+
 # ---------------------------------
 # 2. Supervisor node
 # ---------------------------------
-
-ORDER_ID_PATTERN = re.compile(r"\bORD\d+\b", re.IGNORECASE)
-ITEM_ID_PATTERN = re.compile(r"\bITEM\d+\b", re.IGNORECASE)
-
-
-def _extract_id(pattern, message: str, llm_value: Optional[str]):
-    """Prefer an ID found in the message by pattern; small LLMs often mix
-    up order and item IDs, so the LLM's value is only a fallback."""
-    match = pattern.search(message)
-
-    if match:
-        return match.group(0).upper()
-
-    if llm_value and pattern.fullmatch(llm_value.strip()):
-        return llm_value.strip().upper()
-
-    return None
-
 
 def supervisor_node(state: AgentState):
 
@@ -60,14 +55,51 @@ def supervisor_node(state: AgentState):
 
     decision = supervisor_agent(message)
 
+    if decision is None:
+        # The model returned nothing usable.
+        logger.warning("supervisor returned no decision")
+
+        return {
+            "selected_agent": None,
+            "result": {
+                "error": "Sorry, I didn't understand that. "
+                         "Could you rephrase?"
+            }
+        }
+
+    # IDs come from the message (or the previous message), not from the LLM.
+    order_id, item_id = resolve_ids(
+        message,
+        decision.order_id,
+        decision.item_id,
+        state.get("order_id"),
+        state.get("item_id")
+    )
+
+    agent = apply_routing_rules(
+        message, decision.agent, order_id, item_id
+    )
+
+    # "Can it be refunded?" about a one-item order: the item is obvious.
+    customer_id = state.get("customer_id")
+
+    if (
+        order_id
+        and not item_id
+        and customer_id
+        and agent in ("eligibility_agent", "refund_agent")
+    ):
+        item_id = only_item_id(order_id, customer_id)
+
+    logger.info(
+        "routed customer=%s agent=%s llm_agent=%s order=%s item=%s",
+        state.get("customer_id"), agent, decision.agent, order_id, item_id
+    )
+
     return {
-        "selected_agent": decision.agent,
-        "order_id": _extract_id(
-            ORDER_ID_PATTERN, message, decision.order_id
-        ),
-        "item_id": _extract_id(
-            ITEM_ID_PATTERN, message, decision.item_id
-        ),
+        "selected_agent": agent,
+        "order_id": order_id,
+        "item_id": item_id,
         "result": {
             "reason": decision.reason
         }
@@ -80,7 +112,12 @@ def supervisor_node(state: AgentState):
 
 def order_node(state: AgentState):
 
-    order_id = state["order_id"]
+    customer_id = state.get("customer_id")
+
+    if not customer_id:
+        return {"result": LOGIN_REQUIRED}
+
+    order_id = state.get("order_id")
 
     if not order_id:
         return {
@@ -89,7 +126,7 @@ def order_node(state: AgentState):
             }
         }
 
-    result = order_agent(order_id)
+    result = order_agent(order_id, customer_id)
 
     return {"result": result}
 
@@ -111,8 +148,13 @@ def policy_node(state: AgentState):
 
 def eligibility_node(state: AgentState):
 
-    order_id = state["order_id"]
-    item_id = state["item_id"]
+    customer_id = state.get("customer_id")
+
+    if not customer_id:
+        return {"result": LOGIN_REQUIRED}
+
+    order_id = state.get("order_id")
+    item_id = state.get("item_id")
 
     if not order_id or not item_id:
         return {
@@ -124,7 +166,8 @@ def eligibility_node(state: AgentState):
 
     result = eligibility_agent(
         order_id,
-        item_id
+        item_id,
+        customer_id
     )
 
     return {"result": result}
@@ -136,8 +179,13 @@ def eligibility_node(state: AgentState):
 
 def refund_node(state: AgentState):
 
-    order_id = state["order_id"]
-    item_id = state["item_id"]
+    customer_id = state.get("customer_id")
+
+    if not customer_id:
+        return {"result": LOGIN_REQUIRED}
+
+    order_id = state.get("order_id")
+    item_id = state.get("item_id")
 
     if not order_id or not item_id:
         return {
@@ -151,7 +199,8 @@ def refund_node(state: AgentState):
 
     eligibility = eligibility_agent(
         order_id,
-        item_id
+        item_id,
+        customer_id
     )
 
     if not eligibility["eligible"]:
@@ -161,13 +210,17 @@ def refund_node(state: AgentState):
 
     # Ask customer for confirmation.
     # LangGraph pauses here and waits for resume.
+    # Refunds above the policy limit need a stronger confirmation
+    # (see graph/approval.py).
 
     approval = interrupt({
         "type": "refund_confirmation",
         "message": "Do you approve this refund?",
         "order_id": order_id,
         "item_id": item_id,
-        "amount": eligibility["amount"]
+        "amount": eligibility["amount"],
+        "requires_approval": eligibility["requires_approval"],
+        "approval_limit": get_refund_policy()["requires_approval_above"]
     })
 
     if approval is not True:
@@ -182,7 +235,8 @@ def refund_node(state: AgentState):
 
     result = refund_agent(
         order_id,
-        item_id
+        item_id,
+        customer_id
     )
 
     return {"result": result}
@@ -194,7 +248,7 @@ def refund_node(state: AgentState):
 
 def route_agent(state: AgentState):
 
-    agent = state["selected_agent"]
+    agent = state.get("selected_agent")
 
     if agent == "order_agent":
         return "order"
@@ -303,6 +357,7 @@ memory = MemorySaver()
 app = builder.compile(
     checkpointer=memory
 )
+
 
 # ---------------------------------
 # 12. Graph for LangGraph Studio

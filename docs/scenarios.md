@@ -1,54 +1,83 @@
 # Running the bot: scenarios
 
-Walk-through of what to type and what you should see. Output below was captured
-from a real run with `llama3.2:3b` and the sample data in `data/`. Scenarios marked
-**not run** are described from the code, because running them changes `orders.json`.
+What to type and what you should see. Replies below were captured from real runs
+with `llama3.2:3b` and the sample data in `data/`. Scenarios marked **not run** are
+described from the code (and covered by the automated tests) because running them
+would change `data/orders.json`.
 
 ## Before you start
 
-Run these from the project root. See the [README](../README.md) for full setup.
+Run these from the project root. See the [setup guide](setup.md) for full setup.
 
 1. Check Ollama is running: `curl localhost:11434` prints `Ollama is running`.
    If not, run `brew services start ollama`.
-2. Check the model exists: `ollama list` shows the model named in `LOCAL_MODEL`
-   (for example `llama3.2:3b`).
+2. Check the model exists: `ollama list` shows the model named in `LOCAL_MODEL`.
 3. Activate the environment: `source venv/bin/activate`.
-4. Start the bot: `python main.py`. You should see the banner and a `Customer:` prompt.
-5. Type `exit` to quit.
+4. Start the bot: `python main.py`.
+5. Enter a customer ID when asked, then chat. Type `exit` to quit.
 
-Sample data: `ORD1001` / `ITEM01` (Laptop, $800, shipped, not delivered) and
-`ORD1002` / `ITEM02` (Headphones, $100, delivered 2026-12-20, damaged, return requested).
-`ORD1002` stops being refundable after about 2027-01-19 (30-day window).
+## Sample data
 
-## Order status
+| Customer | Order | Item | State |
+|---|---|---|---|
+| `CUST01` | `ORD1001` | `ITEM01` Laptop, $800 | shipped, not delivered |
+| `CUST02` | `ORD1002` | `ITEM02` Headphones, $100 | delivered 2026-12-20, damaged, return requested |
 
-| Say | Routed to | Reply |
-|---|---|---|
-| `Where is my order ORD1001?` | order_agent | `Order ORD1001 is shipped.` / `Tracking number: TRK123.` / `Items:` / `  - Laptop (ITEM01), 1 x $800.00 - not delivered yet` |
-| `Where is my order ORD1002?` | order_agent | `Order ORD1002 is delivered.` / `Tracking number: TRK456.` / `Items:` / `  - Headphones (ITEM02), 1 x $100.00 - return requested` |
-| `Where is my order ORD9999?` | order_agent | `Sorry, order ORD9999 not found.` |
-| `Where is my order?` | order_agent | `Please provide an order ID.` |
+Each customer can only see their own orders. `ORD1002` stops being refundable after
+about 2027-01-19 (30-day window); edit `delivered_at` in `data/orders.json` to keep testing.
+
+## Signing in
+
+| Enter | Result |
+|---|---|
+| `CUST02` | `Signed in as CUST02. Type 'exit' to quit.` |
+| `CUST99` | `Sorry, that customer ID was not found.` and you are asked again (3 tries, then the bot exits) |
+
+## Order status (signed in as CUST02 unless noted)
+
+| Say | Reply |
+|---|---|
+| `Where is my order ORD1002?` | `Order ORD1002 is delivered.` / `Tracking number: TRK456.` / `Items:` / `  - Headphones (ITEM02), 1 x $100.00 - return requested` |
+| `Where is my order?` | `Please provide an order ID.` |
+| `Where is ORD1001?` (CUST02 asking about CUST01's order) | `Sorry, order ORD1001 not found.` |
+| `Where is my order ORD1001?` (as CUST01) | `Order ORD1001 is shipped.` / `Tracking number: TRK123.` / `Items:` / `  - Laptop (ITEM01), 1 x $800.00 - not delivered yet` |
+
+Someone else's order gets the same reply as a missing one, on purpose.
 
 ## Refund policy
 
-| Say | Routed to | Reply |
-|---|---|---|
-| `What is your refund policy?` | policy_agent | Lists the 30-day window, eligible conditions (damaged, defective, wrong item), not eligible (customer damage, misuse), $500.00 approval threshold, and refund methods (original payment, store credit). |
+| Say | Reply |
+|---|---|
+| `What is your refund policy?` | Lists the 30-day window, eligible conditions (damaged, defective, wrong item), not eligible (customer damage, misuse), the $500.00 approval limit, and refund methods (original payment, store credit). |
 
 ## Eligibility checks
 
-| Say | Routed to | Reply |
-|---|---|---|
-| `Can ITEM02 in order ORD1002 be refunded?` | eligibility_agent | `Good news! Headphones (ITEM02) in order ORD1002 is eligible for a refund of $100.00.` |
-| `Can ITEM01 in order ORD1001 be refunded?` | eligibility_agent | `This item is not eligible for a refund: Item has not been delivered.` |
-| `Can ITEM77 in order ORD1002 be refunded?` | eligibility_agent | `This item is not eligible for a refund: Order or item not found.` |
+| Say | Reply |
+|---|---|
+| `Can ITEM02 in order ORD1002 be refunded?` (CUST02) | `Good news! Headphones (ITEM02) in order ORD1002 is eligible for a refund of $100.00.` |
+| `Can ITEM01 in order ORD1001 be refunded?` (CUST01) | `This item is not eligible for a refund: Item has not been delivered.` |
+| `Can ITEM77 in order ORD1002 be refunded?` (CUST02) | `This item is not eligible for a refund: Order or item not found.` |
+
+## Remembering the last order and item
+
+```
+Customer: Where is my order ORD1002?
+Bot: Order ORD1002 is delivered. ...
+
+Customer: Can it be refunded?
+Bot: Good news! Headphones (ITEM02) in order ORD1002 is eligible for a refund of $100.00.
+```
+
+`ORD1002` has one item, so the item is assumed. If an order has several items the bot
+asks which one: `Please provide both order ID and item ID`. IDs that were not found
+(such as `ITEM77`) are not remembered.
 
 ## Issuing a refund
 
-**Decline (run):**
+**Decline (run, as CUST02):**
 
 ```
-Customer: Please refund ITEM02 from order ORD1002
+Customer: Refund it
 
 Bot: I can refund $100.00 for item ITEM02 in order ORD1002.
 
@@ -57,36 +86,49 @@ Approve this refund? (yes/no): no
 Bot: Sorry, refund cancelled by customer.
 ```
 
-Nothing is written to `orders.json`.
+Nothing is written to `orders.json`. Only `yes` or `y` approves; replies such as
+`yes please` cancel the refund, so a refund is never issued by accident.
 
-**Approve (not run):** answering `yes` issues the refund and writes
-`refund_status`, `refund_amount`, `refund_id` and `refund_date` to `data/orders.json`.
-The bot replies `Your refund of $100.00 has been issued. Your refund reference is <id>.`
+**Refused up front (run, as CUST01):** `Refund ITEM01 from order ORD1001` replies
+`This item is not eligible for a refund: Item has not been delivered.` and never asks
+for approval. This message goes to the refund agent even if the small model first
+picks the policy agent, because direct refund requests are recognised by code.
 
-**Repeat refund (not run):** asking again for the same item after a refund replies
+**Approve (not run):** answering `yes` issues the refund, writes `refund_status`,
+`refund_amount`, `refund_id` and `refund_date` to `data/orders.json`, and replies
+`Your refund of $100.00 has been issued. Your refund reference is <id>.`
+
+**Repeat refund (not run):** asking again replies
 `This item is not eligible for a refund: Item has already been refunded.`
 
 **Window expired (not run):** if `delivered_at` is more than 30 days ago, the reply is
 `This item is not eligible for a refund: Refund window has expired.`
 
-To run the refund demo again, restore the data: `git checkout data/orders.json`
-(or set the item's `refund_status` back to `not_refunded` and remove the `refund_*` fields).
+**High-value refund (not run, no such item in the sample data):** above $500 the bot
+adds `This is above the $500.00 approval limit, so it needs extra confirmation.` and
+asks you to type the order ID to approve instead of `yes`.
 
-## Known weak spots with a small model
+To run the refund demo again, restore the data: `git checkout data/orders.json`.
 
-These came from the 3B model choosing the wrong agent; the ID extraction was correct.
+## When something is wrong
 
-| Say | Routed to | Result |
-|---|---|---|
-| `Refund ITEM01 from order ORD1001` | policy_agent (expected refund_agent) | Shows the policy instead of a refusal |
-| `Can I get a refund?` | policy_agent | Shows the policy (reasonable) |
+| Situation | Reply |
+|---|---|
+| Ollama is stopped | `The assistant is offline. Start Ollama (brew services start ollama) and try again.` |
+| Model not installed | `The language model is not installed. Run ollama pull <model>...` |
+| Model gives no usable answer | `Sorry, I didn't understand that. Could you rephrase?` |
 
-Fixes: rephrase (`Please refund ITEM01 from order ORD1001` worked for ITEM02), or use
-a larger model: `ollama pull llama3.1:8b` and set `LOCAL_MODEL=llama3.1:8b` in `.env`.
+The technical details are in `logs/bot.log`.
+
+## Known weak spot with a small model
+
+The 3B model can still pick the wrong agent for unusual wording, for example a
+question phrased in a way that is neither clearly a refund request nor a question.
+Rephrase, or use a larger model: `ollama pull llama3.1:8b` and set
+`LOCAL_MODEL=llama3.1:8b` in `.env`.
 
 ## Watching a scenario run
 
-- **Studio:** shows each node as it runs. See the README section "Viewing the graph in
-  LangGraph Studio".
+- **Studio:** shows each node as it runs. Input needs a customer, for example
+  `{"user_message": "Where is my order ORD1002?", "customer_id": "CUST02"}`.
 - **LangSmith:** records the prompt, the model's choice and timings for each message.
-  See "Tracing runs in LangSmith".
