@@ -1,0 +1,42 @@
+{
+  "orders": [
+    {
+      "order_id": "ORD1001",
+      "customer_id": "CUST01",
+      "status": "shipped",
+      "tracking_number": "TRK123",
+      "delivered_at": null,
+      "items": [
+        {
+          "item_id": "ITEM01",
+          "name": "Laptop",
+          "price": 800,
+          "quantity": 1,
+          "delivered": false,
+          "return_requested": false,
+          "condition": "good",
+          "refund_status": "not_refunded"
+        }
+      ]
+    },
+    {
+      "order_id": "ORD1002",
+      "customer_id": "CUST02",
+      "status": "delivered",
+      "tracking_number": "TRK456",
+      "delivered_at": "2026-12-20",
+      "items": [
+        {
+          "item_id": "ITEM02",
+          "name": "Headphones",
+          "price": 100,
+          "quantity": 1,
+          "delivered": true,
+          "return_requested": true,
+          "condition": "damaged",
+          "refund_status": "not_refunded"
+        }
+      ]
+    }
+  ]
+}

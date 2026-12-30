@@ -1,0 +1,17 @@
+{
+  "refund_window_days": 30,
+  "eligible_conditions": [
+    "damaged",
+    "defective",
+    "wrong_item"
+  ],
+  "non_eligible_conditions": [
+    "customer_damage",
+    "misuse"
+  ],
+  "refund_methods": [
+    "original_payment",
+    "store_credit"
+  ],
+  "requires_approval_above": 500
+}
